@@ -168,6 +168,7 @@ let data = null, selected = new Set(), preselected = false, wasMounted = false, 
 let filter = 'all', search = '', estimate = null, estTimer = null, polling = false, notice = null;
 // layout to export in: the drive's own unless changed here
 let chosenLayout = null;
+let known = new Set(), lastDevice = '';   // playlists seen since this drive was plugged in
 const LAYOUT_NAMES = {mixxx: 'Mixxx', traktor: 'Traktor'};
 function layoutNow() { return chosenLayout || (data && data.drive.layout) || 'mixxx'; }
 function showLayout() {
@@ -229,10 +230,13 @@ function renderChrome() {
   $('export').textContent = j.running ? `Exporting ${j.done} / ${j.total}` : 'Export';
   $('bar').style.width = j.running && j.total ? (100 * j.done / j.total) + '%' : '0';
   const jl = $('jobline');
-  jl.classList.toggle('show', !!(j.running || j.error || notice));
+  const sy = data.pc && data.pc.sync;   // only in the PC version: the download from the NAS
+  const syncLine = !sy ? '' : sy.state === 'error' ? `<span class="err">NAS download stopped: ${esc(sy.error)}.</span> Playlists already on this PC can be exported; trying again every minute.`
+    : sy.state === 'syncing' ? (sy.total ? `Getting ${esc(sy.name)}: ${sy.done} of ${sy.total} songs${sy.from_drive ? ` (${sy.from_drive} from the drive)` : ''} &middot; ${esc(sy.current)}` : 'Looking for playlists on the NAS&hellip;') : '';
+  jl.classList.toggle('show', !!(j.running || j.error || notice || syncLine));
   jl.innerHTML = j.running ? (j.total ? `Exporting to ${esc(d.label || 'the drive')}: ${j.done} of ${j.total} files &middot; ${esc(j.log[j.log.length - 1] || '')}`
                                       : `Exporting to ${esc(d.label || 'the drive')}: checking what's already there&hellip;`)
-               : j.error ? `<span class="err">Export failed: ${esc(j.error)}</span>` : notice ? `<span class="ok">${esc(notice)}</span>` : '';
+               : j.error ? `<span class="err">Export failed: ${esc(j.error)}</span>` : notice ? `<span class="ok">${esc(notice)}</span>` : syncLine;
 
   const pl = data.playlists, sync = pl.filter(p => p.state === 'in sync').length;
   const used = d.total ? d.total - d.free : 0;
@@ -240,7 +244,7 @@ function renderChrome() {
     (meter !== undefined ? `<div class="meter"><div style="width:${meter}%"></div></div>` : '') + `<div class="muted">${sub}</div></a>`;
   const sel = pl.filter(p => selected.has(p.name));
   $('stats').innerHTML =
-    tile('Drive', esc(driveName(d)), mounted() ? `${gb(d.free)} free of ${gb(d.total)}${d.layout ? ' &middot; ' + LAYOUT_NAMES[d.layout] : ''}` : 'Front USB port', '#drive', mounted() ? Math.round(100 * used / d.total) : undefined) +
+    tile('Drive', esc(driveName(d)), mounted() ? `${gb(d.free)} free of ${gb(d.total)}${d.layout ? ' &middot; ' + LAYOUT_NAMES[d.layout] : ''}` : data.pc ? 'Plug one into this PC' : 'Front USB port', '#drive', mounted() ? Math.round(100 * used / d.total) : undefined) +
     tile('In sync', mounted() ? `${sync} / ${pl.length}` : '–', mounted() ? 'playlists on the drive' : 'no drive', '#playlists', mounted() && pl.length ? Math.round(100 * sync / pl.length) : undefined) +
     tile('Selected', `${sel.length}`, `${sel.reduce((a, p) => a + p.songs, 0)} songs` + (estimate !== null && mounted() ? ` &middot; <span class="${estimate > d.free ? 'err' : ''}">${estimate ? gb(estimate) + ' to copy' : 'nothing new'}</span>` : ''), '#playlists') +
     tile('Last export', data.last_export ? ago(data.last_export.at) : 'never', data.last_export ? `<span class="${data.last_export.ok ? '' : 'err'}">${esc(data.last_export.summary)}</span>` : 'this session', '#system');
@@ -266,13 +270,25 @@ function viewPlaylists() {
     }
     return html;
   });
-  if (filter === 'all' && !search) rows.push(...data.only_on_drive.map(p =>
+  // PC version: playlists that are only on the NAS. Ticking one downloads it, then it's ticked for export.
+  const notHere = data.pc ? data.pc.not_here : [], sy = data.pc && data.pc.sync;
+  const fromDrive = notHere.filter(p => p.on_drive && !p.wanted);
+  if (filter === 'all') rows.push(...notHere.filter(p => p.name.toLowerCase().includes(search.toLowerCase())).map(p => {
+    const now = p.wanted && sy.state === 'syncing' && sy.name === p.name;
+    return `<tr class="nas ${p.wanted ? '' : 'only'}" data-name="${esc(p.name)}"><td><input type="checkbox" ${p.wanted ? 'checked' : ''}></td>` +
+      `<td>${esc(p.name)}</td><td class="num">${now && sy.total ? sy.total : '–'}</td><td>${now ? 'downloading' : p.wanted ? 'waiting' : p.on_drive ? 'on drive' : 'only on the NAS'}</td>` +
+      `<td class="hide-sm">${now && sy.total ? `${sy.done} of ${sy.total} songs on this PC` : p.on_drive ? (p.wanted ? 'copying from the drive' : 'not on this PC: tick to copy it from the drive') : p.wanted ? '' : 'tick to download'}</td></tr>`;
+  }));
+  const noDelete = data.pc && data.pc.unknown.length ? `disabled title="Download the drive's other playlists first: ${esc(data.pc.unknown.join(', '))}"` : '';
+  if (filter === 'all' && !search) rows.push(...data.only_on_drive.filter(p => !notHere.some(q => q.name === p.name)).map(p =>
     `<tr class="only"><td></td><td>${esc(p.name)}</td><td class="num">${p.songs}</td><td>only on drive</td><td class="hide-sm">not on the NAS</td></tr>`));
   return `<div class="pane">
     <div class="pane-head">
       <input type="search" id="search" placeholder="Search playlists" value="${esc(search)}">
       ${chip('all', 'All')}${chip('differs', 'Differs')}${chip('missing', 'Not on drive')}${chip('nas', 'Missing songs')}
       <button id="selall">Select all</button><button id="selnone">None</button>
+      ${fromDrive.length ? `<button id="getdrive">Copy ${fromDrive.length} from the drive</button>` : ''}
+      ${notHere.some(p => !p.wanted) ? '<button id="getall">Download all</button>' : ''}
     </div>
     <div class="scroll"><table>
       <thead><tr><th style="width:34px"></th><th>PLAYLIST</th><th class="num">SONGS</th><th>ON DRIVE</th><th class="hide-sm">DIFFERENCES</th></tr></thead>
@@ -284,8 +300,8 @@ function viewPlaylists() {
         <label class="opt"><input type="radio" name="layout" value="traktor"> Traktor: a folder per playlist</label>
         <span id="laynote" class="miss" style="font-size:12px"></span>
       </div>
-      <label class="opt"><input type="checkbox" id="remove"> Remove playlists on the drive that aren't ticked</label>
-      <label class="opt"><input type="checkbox" id="prune"> Delete songs no playlist uses</label>
+      <label class="opt"><input type="checkbox" id="remove" ${noDelete}> Remove playlists on the drive that aren't ticked</label>
+      <label class="opt"><input type="checkbox" id="prune" ${noDelete}> Delete songs no playlist uses</label>
     </div>
   </div>`;
 }
@@ -294,15 +310,17 @@ function viewDrive() {
   const d = data.drive, formattable = ['mounted', 'ejected', 'error'].includes(d.state) && d.device;
   const kv = mounted() ? `<div class="kv"><span>Format</span><span>${esc(d.fstype)}</span><span>Free</span><span>${gb(d.free)} of ${gb(d.total)}</span>` +
     `<span>Device</span><span class="path">${esc(d.device)}</span><span>Layout</span><span>${d.layout ? LAYOUT_NAMES[d.layout] : 'empty'}</span></div><div class="meter"><div style="width:${Math.round(100 * (d.total - d.free) / d.total)}%"></div></div>`
-    : `<p class="muted">${d.state === 'ejected' ? 'You can unplug it now.' : 'Plug a drive into the server\'s front USB port.'}</p>`;
+    : `<p class="muted">${d.state === 'ejected' ? 'You can unplug it now.' : data.pc ? 'Plug a USB drive into this PC.' : 'Plug a drive into the server\'s front USB port.'}</p>`;
+  const pick = data.pc && data.pc.drives.length > 1 ? `<p><select id="pick" ${data.job.running ? 'disabled' : ''}>` + data.pc.drives.map(x =>
+    `<option value="${esc(x.root[0])}" ${x.root === d.device ? 'selected' : ''}>${esc(x.root)} ${esc(x.label)}</option>`).join('') + '</select></p>' : '';
   return `<div class="boxes">
-    <div class="box"><div class="section">USB drive</div><div class="big-line ${mounted() ? 'ok' : ''}">${esc(driveName(d))}</div>${kv}
+    <div class="box"><div class="section">USB drive</div><div class="big-line ${mounted() ? 'ok' : ''}">${esc(driveName(d))}</div>${pick}${kv}
       <div style="margin-top:14px"><button id="eject" ${mounted() && !data.job.running ? '' : 'disabled'}>Eject</button></div></div>
-    <div class="box"><div class="section">Format drive</div>
+    ${data.pc ? '' : `<div class="box"><div class="section">Format drive</div>
       <p class="muted">Erases everything on the drive and makes one partition.</p>
       <select id="fstype"><option value="vfat">FAT32 (works everywhere, files up to 4 GB)</option><option value="exfat">exFAT (big files, newer players)</option></select>
       <input type="text" id="newlabel" placeholder="New name (e.g. MUSIC)" maxlength="15">
-      <button id="format" class="danger" ${formattable && !data.job.running ? '' : 'disabled'}>Format&hellip;</button></div>
+      <button id="format" class="danger" ${formattable && !data.job.running ? '' : 'disabled'}>Format&hellip;</button></div>`}
   </div>`;
 }
 
@@ -313,7 +331,9 @@ function viewSystem() {
       <span>Playlists</span><span class="path">${esc(data.source)}</span>
       <span>Songs</span><span class="path">${esc(data.songs_root)}</span>
       <span>Drive</span><span class="path">${esc(data.usb_root)}</span>
-      <span>Version</span><span>${esc(data.version)}</span></div></div>
+      ${data.pc ? `<span>NAS</span><span class="path">${esc(data.pc.nas)}</span><span>Downloaded</span><span>${data.pc.sync.state === 'syncing' ? 'now&hellip;' : ago(data.pc.sync.at)}</span>` : ''}
+      <span>Version</span><span>${esc(data.version)}</span></div>
+      ${data.pc ? `<div style="margin-top:14px"><button id="syncnow" ${data.pc.sync.state === 'syncing' ? 'disabled' : ''}>Download from the NAS now</button></div>` : ''}</div>
     <div class="box"><div class="section">Last export</div>
       <div class="big-line">${data.last_export ? ago(data.last_export.at) : 'Never'}</div>
       <p class="muted">${data.last_export ? esc(data.last_export.summary) : 'Since the app started.'}</p></div>
@@ -325,20 +345,30 @@ function route() { return (location.hash || '#playlists').slice(1); }
 
 function render() {
   if (!data) return;
-  if (mounted() && !wasMounted) { preselected = false; chosenLayout = null; }   // a new drive
+  const keepTicks = data.pc && !lastDevice ? [...selected] : [];   // PC: ticked before the first drive was plugged in
+  if (mounted() && (!wasMounted || data.drive.device !== lastDevice)) { preselected = false; chosenLayout = null; }   // a new drive
+  if (mounted()) lastDevice = data.drive.device;
   wasMounted = mounted();
   if (mounted() && !preselected) {
-    selected = new Set(data.playlists.filter(p => p.state && p.state !== 'not on drive').map(p => p.name));
+    selected = new Set(data.playlists.filter(p => p.state && p.state !== 'not on drive').map(p => p.name).concat(keepTicks));
     preselected = true;
   }
+  // a playlist that arrives later (PC: just downloaded) starts ticked too if the drive has it
+  else if (mounted()) data.playlists.forEach(p => { if (!known.has(p.name) && p.state !== 'not on drive') selected.add(p.name); });
+  known = new Set(data.playlists.map(p => p.name));
   const names = new Set(data.playlists.map(p => p.name));
   selected = new Set([...selected].filter(n => names.has(n)));
   const r = route();
   document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#' + r));
   const keep = {remove: $('remove') && $('remove').checked, prune: $('prune') && $('prune').checked,
                 fstype: $('fstype') && $('fstype').value, newlabel: $('newlabel') && $('newlabel').value,
-                focus: document.activeElement && document.activeElement.id};
+                focus: document.activeElement && document.activeElement.id,
+                scroll: document.querySelector('#view .scroll') ? document.querySelector('#view .scroll').scrollTop : 0,
+                page: window.scrollY};
   $('view').innerHTML = r === 'drive' ? viewDrive() : r === 'system' ? viewSystem() : viewPlaylists();
+  // the periodic refresh rebuilds the table: keep where the user had scrolled to
+  if (document.querySelector('#view .scroll')) document.querySelector('#view .scroll').scrollTop = keep.scroll;
+  window.scrollTo(0, keep.page);
   if ($('remove')) { $('remove').checked = keep.remove; $('prune').checked = keep.prune; }
   if ($('fstype') && keep.fstype) { $('fstype').value = keep.fstype; $('newlabel').value = keep.newlabel || ''; }
   if (keep.focus && $(keep.focus)) { const el = $(keep.focus); el.focus(); if (el.setSelectionRange && el.value) el.setSelectionRange(el.value.length, el.value.length); }
@@ -367,6 +397,18 @@ function bind() {
   showLayout();
   if ($('eject')) $('eject').onclick = eject;
   if ($('format')) $('format').onclick = format;
+  if ($('pick')) $('pick').onchange = async e => { await api('/api/drive/' + e.target.value, {}); refresh(true); };
+  document.querySelectorAll('tr.nas').forEach(tr => tr.onclick = () => {
+    const p = data.pc.not_here.find(q => q.name === tr.dataset.name);
+    wantPlaylists([p.name], !p.wanted);
+  });
+  if ($('getdrive')) $('getdrive').onclick = () => wantPlaylists(data.pc.not_here.filter(p => p.on_drive && !p.wanted).map(p => p.name), true);
+  if ($('getall')) $('getall').onclick = async () => {
+    const names = data.pc.not_here.filter(p => !p.wanted).map(p => p.name);
+    if (await dlg(`Download all ${names.length} playlists?`, 'This can be many GB and take hours on a slow connection. You can untick playlists while it runs.', {ok: 'Download all'}))
+      wantPlaylists(names, true);
+  };
+  if ($('syncnow')) $('syncnow').onclick = async () => { $('syncnow').disabled = true; await api('/api/sync', {}); setTimeout(() => refresh(true), 300); };
 }
 
 function selectionChanged() {
@@ -398,13 +440,18 @@ $('export').onclick = async () => {
     renderChrome();
     watchJob();
   }
-  catch (e) { tell('Export failed', e.message); refresh(); }
+  catch (e) { tell('Export failed', e.message); refresh(true); }
 };
+
+async function wantPlaylists(names, on) {
+  try { await api('/api/want', {names, on}); } catch (e) { tell('Could not save that', e.message); }
+  refresh(true);
+}
 
 async function eject() {
   $('eject').disabled = true; $('eject').textContent = 'Ejecting…';
   try { await api('/api/eject', {}); } catch (e) { tell('Eject failed', e.message); }
-  refresh();
+  refresh(true);
 }
 
 async function format() {
@@ -415,11 +462,20 @@ async function format() {
   $('format').disabled = true; $('format').textContent = 'Formatting…';
   try { const r = await api('/api/format', {fstype: fs, label: name, confirm: typed.trim()}); tell('Formatted', `"${r.label}" (${r.fstype}) is ready.`); preselected = false; }
   catch (e) { tell('Format failed', e.message); }
-  refresh();
+  refresh(true);
 }
 
-async function refresh() {
-  try { data = await api('/api/state'); render(); }
+let lastState = '';
+async function refresh(force) {
+  try {
+    const next = await api('/api/state'), key = JSON.stringify(next);
+    if (!force && key === lastState) return;   // nothing changed: don't touch the page
+    const asked = data && data.pc ? data.pc.not_here.filter(p => p.wanted).map(p => p.name) : [];
+    const arrived = asked.filter(n => next.playlists.some(p => p.name === n));   // downloaded just now: tick for export
+    arrived.forEach(n => selected.add(n));
+    lastState = key; data = next; render();
+    if (arrived.length) selectionChanged();
+  }
   catch (e) { $('view').innerHTML = `<p class="err">Server not reachable: ${esc(e.message)}</p>`; }
 }
 
@@ -438,14 +494,14 @@ async function watchJob() {
   } finally { polling = false; }
   const j = data.job;
   if (!j.error && j.summary) {
-    notice = /0 copied from the NAS, 0 moved, 0 duplicated/.test(j.summary) && !/deleted|Unsorted|removed/.test(j.summary)
+    notice = /\b0 copied from the NAS, 0 moved, 0 duplicated/.test(j.summary) && !/deleted|Unsorted|removed/.test(j.summary)
       ? 'Already up to date: everything ticked is on the drive.' : 'Done: ' + j.summary;
     setTimeout(() => { notice = null; renderChrome(); }, 15000);
   }
-  refresh();
+  refresh(true);
 }
 
-window.addEventListener('hashchange', render);
+window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); if (document.querySelector('#view .scroll')) document.querySelector('#view .scroll').scrollTop = 0; });
 refresh().then(() => { if (data && data.job.running) watchJob(); selectionChanged(); });
 setInterval(() => {
   const typing = document.activeElement && ['search', 'newlabel', 'trkletter'].includes(document.activeElement.id);

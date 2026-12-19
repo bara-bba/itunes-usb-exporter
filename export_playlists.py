@@ -468,6 +468,22 @@ def bytes_to_copy(drive, playlists, layout=None):
     return plan(drive, playlists, layout or drive_layout(drive) or 'mixxx')['bytes']
 
 
+def copy_whole(src, dst, part):
+    """Copies to `part` (same disk as dst), then renames: a copy cut short (drive
+    pulled, NAS gone) never leaves a half file that looks like the song."""
+    try:
+        shutil.copyfile(src, part)
+        with open(part, 'rb+') as f:
+            os.fsync(f.fileno())
+        os.replace(part, dst)
+    except BaseException:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        raise
+
+
 def _remove_empty_dirs(root, stop):
     for dirpath, _, _ in sorted(os.walk(root, topdown=False), key=lambda t: -len(t[0])):
         if os.path.abspath(dirpath) != os.path.abspath(stop) and not os.listdir(dirpath):
@@ -526,16 +542,19 @@ def export(drive, playlists, remove_others=False, prune=False, log=print, progre
         log(f'move  {dst}')
         step()
     # 3. copies: from the NAS, then extra copies from the drive itself
+    part = os.path.join(stage, 'copy.part')
     for s, dst in p['copy_nas']:
         os.makedirs(os.path.dirname(j(dst)), exist_ok=True)
         log(f'copy  {dst}')
-        shutil.copyfile(s.src, j(dst))
+        copy_whole(s.src, j(dst), part)
         step()
     for src, dst in p['copy_drive']:
         os.makedirs(os.path.dirname(j(dst)), exist_ok=True)
         log(f'copy  {dst}  (from the drive)')
-        shutil.copyfile(j(src), j(dst))
+        copy_whole(j(src), j(dst), part)
         step()
+    if os.path.exists(part):  # left by an export that was killed
+        os.remove(part)
 
     # 4. playlist files and bookkeeping
     m = load_manifest(drive)

@@ -19,7 +19,9 @@ Two ways to run it:
 - **Proxmox LXC (main way):** a web page served from a container on the server
   that also hosts the NAS. It reads the M3U playlists straight from the NAS and
   writes to a USB drive plugged into the server, so nothing goes through a PC.
-- **Windows:** desktop GUI / command line reading iTunes' library XML.
+- **Windows PC, from the NAS:** the same page in its own window, with the drive
+  plugged into the PC. Double-click `USB Exporter.pyw`.
+- **Windows, from iTunes:** desktop GUI / command line reading iTunes' library XML.
 
 ## Proxmox LXC
 
@@ -100,6 +102,32 @@ Eject and Format. Playlist paths like `Z:\data\Artist\Album\song.m4a` are mapped
 
 Requirements on the NAS: an NFS export of the music share that allows the
 Proxmox host's IP, readable by everyone (or mapped to a user that can read it).
+
+## Windows PC, from the NAS
+
+Double-click `USB Exporter.pyw` (Python 3 and Edge or Chrome, nothing else to install).
+
+- The table lists every NAS playlist. Ticking one downloads it and its songs to
+  `Music\USB Exporter` in your user folder, behind the window, and ticks it for
+  export; **Download all** gets the rest. Ticks are remembered, and the download goes
+  on where it stopped if the NAS goes away (it tries again every minute).
+- Songs that an earlier export put on the plugged-in drive are copied from there
+  instead of downloaded (**Copy N from the drive** does it for all its playlists). The
+  drive keeps them. A song whose size differs from the NAS one is downloaded: it was
+  cut off, or DJ software changed it. The NAS must be reachable for that check.
+- Exports use the copy on this PC, so they work without the NAS. Playlists that are
+  here are brought up to date on every start.
+- A playlist can be exported once all its songs are here. While the drive has NAS
+  playlists that aren't on this PC, the delete options and changing its layout are off.
+- Songs already here are not checked again, even if their tags change on the NAS
+  (delete the song from the folder to get it again). To drop a playlist from this PC,
+  delete its file in the folder's `playlists`; songs stay in `data` until you delete
+  them. Downloading stops when less than 5 GB is free.
+- Only drives Windows calls removable are listed (USB sticks, not USB SSDs or hard
+  disks). Format them from Windows Explorer.
+- `EXPORTER_NAS` / `EXPORTER_DIR` change the share and the folder (see `server/pc.py`).
+
+Tests: `python -m unittest discover tests`
 
 ## GUI (Windows)
 

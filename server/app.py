@@ -102,7 +102,8 @@ def state():
 def git_version():
     try:
         out = subprocess.run(['git', '-C', os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                              'describe', '--tags', '--always'], capture_output=True, text=True, timeout=5)
+                              'describe', '--tags', '--always'], capture_output=True, text=True, timeout=5,
+                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         return out.stdout.strip() or 'dev'
     except (OSError, subprocess.SubprocessError):
         return 'dev'
