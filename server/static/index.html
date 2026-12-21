@@ -169,13 +169,20 @@ let filter = 'all', search = '', estimate = null, estTimer = null, polling = fal
 // layout to export in: the drive's own unless changed here
 let chosenLayout = null;
 let known = new Set(), lastDevice = '';   // playlists seen since this drive was plugged in
-const LAYOUT_NAMES = {mixxx: 'Mixxx', traktor: 'Traktor'};
+const LAYOUT_NAMES = {mixxx: 'Mixxx', traktor: 'Traktor', pioneer: 'Pioneer'};
 function layoutNow() { return chosenLayout || (data && data.drive.layout) || 'mixxx'; }
 function showLayout() {
   document.querySelectorAll('input[name=layout]').forEach(r => r.checked = r.value === layoutNow());
   if (!$('laynote')) return;
   const cur = data && data.drive.layout;
-  $('laynote').textContent = cur && cur !== layoutNow()
+  // a Pioneer stick can't be rearranged into the other layouts, or the other way round
+  if (data.pc) document.querySelectorAll('input[name=layout]').forEach(r => {
+    r.disabled = r.value === 'pioneer' ? !data.pc.pioneer || (cur && cur !== 'pioneer') : cur === 'pioneer';
+    r.title = !r.disabled ? '' : r.value === 'pioneer' && !data.pc.pioneer ? 'The Pioneer helper (bin/rbx-cli.exe) is not built yet' : `This stick is in the ${LAYOUT_NAMES[cur]} layout. Format it or use another one.`;
+  });
+  if ($('player')) $('player').style.display = layoutNow() === 'pioneer' ? '' : 'none';
+  if ($('pruneopt')) $('pruneopt').style.display = layoutNow() === 'pioneer' ? 'none' : '';   // always done there
+  $('laynote').textContent = layoutNow() === 'pioneer' ? 'New songs are analysed first (BPM, key, waveform); that takes a while the first time.' : cur && cur !== layoutNow()
     ? `The drive is in the ${LAYOUT_NAMES[cur]} layout: exporting rearranges its files (moved, nothing downloaded again).` : '';
 }
 
@@ -298,10 +305,12 @@ function viewPlaylists() {
       <div class="for"><span class="section">Layout</span>
         <label class="opt"><input type="radio" name="layout" value="mixxx"> Mixxx (Pi): Music/ + playlist files</label>
         <label class="opt"><input type="radio" name="layout" value="traktor"> Traktor: a folder per playlist</label>
+        ${data.pc ? `<label class="opt"><input type="radio" name="layout" value="pioneer"> Pioneer: CDJ / XDJ</label>
+        <select id="player">${data.pc.players.map(p => `<option ${p === data.pc.player ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>` : ''}
         <span id="laynote" class="miss" style="font-size:12px"></span>
       </div>
       <label class="opt"><input type="checkbox" id="remove" ${noDelete}> Remove playlists on the drive that aren't ticked</label>
-      <label class="opt"><input type="checkbox" id="prune" ${noDelete}> Delete songs no playlist uses</label>
+      <label class="opt" id="pruneopt"><input type="checkbox" id="prune" ${noDelete}> Delete songs no playlist uses</label>
     </div>
   </div>`;
 }
@@ -395,6 +404,7 @@ function bind() {
     chosenLayout = r.value; showLayout(); selectionChanged();
   });
   showLayout();
+  if ($('player')) $('player').onchange = async e => { await api('/api/player', {player: e.target.value}); refresh(true); };
   if ($('eject')) $('eject').onclick = eject;
   if ($('format')) $('format').onclick = format;
   if ($('pick')) $('pick').onchange = async e => { await api('/api/drive/' + e.target.value, {}); refresh(true); };
@@ -424,7 +434,19 @@ function selectionChanged() {
 
 // ----------------------------------------------------------- actions ----
 $('export').onclick = async () => {
-  const remove = $('remove') && $('remove').checked, prune = $('prune') && $('prune').checked;
+  const pio = layoutNow() === 'pioneer';
+  const remove = $('remove') && $('remove').checked, prune = !pio && $('prune') && $('prune').checked;
+  if (pio) {
+    $('export').disabled = true; $('export').textContent = 'Checking…';
+    let c;
+    try { c = await api('/api/check', {names: [...selected]}); } catch (e) { c = {blocked: e.message}; }
+    renderChrome();
+    if (c.blocked) return tell('Can\'t export to this stick', c.blocked[0].toUpperCase() + c.blocked.slice(1) + '.');
+    const list = l => l.slice(0, 8).join('\n') + (l.length > 8 ? `\nand ${l.length - 8} more` : '');
+    const notes = [c.convert.length && `Converted to AIFF, because the ${data.pc.player} can't play them as they are:\n${list(c.convert)}`,
+      c.left_out.length && `Left out, because the file is damaged:\n${list(c.left_out)}`].filter(Boolean);
+    if (notes.length && !await dlg('Some songs need attention', notes.join('\n\n'), {ok: 'Export'})) return;
+  }
   const del = [remove && 'playlists that are not ticked', prune && 'songs no playlist uses'].filter(Boolean);
   if (del.length && !await dlg('Delete on the drive?', 'This will delete ' + del.join(' and ') + ' on the USB drive.', {ok: 'Export and delete', danger: true})) return;
   const cur = data.drive.layout;

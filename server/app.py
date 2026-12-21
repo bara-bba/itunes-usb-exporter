@@ -41,6 +41,8 @@ CFG.update({k: os.environ[k] for k in CFG if os.environ.get(k)})
 PATH_MAP = ex.parse_path_map(CFG['PATH_MAP'])
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')
 
+LAYOUTS, export = ex.LAYOUTS, ex.export   # pc.py adds the Pioneer layout to these
+
 job_lock = threading.Lock()
 job = {'running': False, 'done': 0, 'total': 0, 'log': [], 'summary': '', 'error': ''}
 
@@ -124,8 +126,8 @@ def run_export(names, remove_others, prune, layout):
 
     try:
         chosen = [p for p in load() if p.name in names]
-        summary = ex.export(CFG['USB_ROOT'], chosen, remove_others=remove_others, prune=prune,
-                            log=log, progress=progress, layout=layout)
+        summary = export(CFG['USB_ROOT'], chosen, remove_others=remove_others, prune=prune,
+                         log=log, progress=progress, layout=layout)
         getattr(os, "sync", lambda: None)()
         with job_lock:
             job['summary'] = summary
@@ -190,7 +192,7 @@ def estimate(names, layout=None):
     if drive_info()['state'] != 'mounted':
         return {'bytes': 0}
     chosen = [p for p in load() if p.name in names]
-    return {'bytes': ex.bytes_to_copy(usb, chosen, layout if layout in ex.LAYOUTS else None)}
+    return {'bytes': ex.bytes_to_copy(usb, chosen, layout if layout in LAYOUTS else None)}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -249,7 +251,7 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=run_export, daemon=True,
                              args=(set(body.get('names', [])), bool(body.get('remove_others')),
                                    bool(body.get('prune')),
-                                   body.get('layout') if body.get('layout') in ex.LAYOUTS else None)).start()
+                                   body.get('layout') if body.get('layout') in LAYOUTS else None)).start()
             return self._send(202, {'started': True})
         if self.path == '/api/eject':
             code, res = eject()

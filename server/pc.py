@@ -31,6 +31,7 @@ from http.server import ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import app  # noqa: E402
 import export_playlists as ex  # noqa: E402
+import pioneer  # noqa: E402
 
 NAS = os.environ.get('EXPORTER_NAS') or r'\\192.168.42.61\media\music'
 LOCAL = os.environ.get('EXPORTER_DIR') or os.path.join(os.path.expanduser('~'), 'Music', 'USB Exporter')
@@ -287,8 +288,64 @@ def eject():
     return 200, {'state': drive_info()['state']}
 
 
+# ------------------------------------------------------------- Pioneer ----
+player = 'XDJ-1000'    # the one chosen on the page (kept in player.txt)
+
+
+def set_player(name):
+    global player
+    if name in pioneer.PLAYERS:
+        player = name
+        with open(os.path.join(LOCAL, 'player.txt'), 'w') as f:
+            f.write(name)
+
+
+def load_player():
+    global player
+    try:
+        with open(os.path.join(LOCAL, 'player.txt')) as f:
+            name = f.read().strip()
+    except OSError:
+        return
+    player = name if name in pioneer.PLAYERS else player
+
+
+def export(drive, playlists, remove_others=False, prune=False, log=print, progress=None, layout=None):
+    if (layout or ex.drive_layout(drive)) != 'pioneer':
+        return ex.export(drive, playlists, remove_others, prune, log, progress, layout)
+    reason = pioneer.blocked(drive, drive_info()['fstype'])
+    if reason:
+        raise OSError(reason)
+    if not remove_others:   # the stick gets exactly what we pass, so pass on what it has too
+        here, ticked = {p.name: p for p in app.load()}, {p.name for p in playlists}
+        others = [n for n in (ex.load_pioneer(drive) or {'playlists': {}})['playlists'] if n not in ticked]
+        lost = [n for n in others if n not in here]
+        if lost:
+            raise OSError('these playlists are on the stick but not on this PC, and would be removed: '
+                          + ', '.join(lost) + '. Download them, or tick "Remove playlists"')
+        playlists = playlists + [here[n] for n in others]
+    return pioneer.export(drive, playlists, player, LOCAL, log, progress)
+
+
+def estimate(names, layout=None):
+    if drive_info()['state'] == 'mounted' and (layout or ex.drive_layout(chosen)) == 'pioneer':
+        return {'bytes': pioneer.bytes_to_copy(chosen, [p for p in app.load() if p.name in names])}
+    return lxc_estimate(names, layout)
+
+
+def check(names):
+    """Asked before a Pioneer export: why it can't be done, songs that would be converted or left out."""
+    info = drive_info()
+    reason = pioneer.blocked(chosen, info['fstype']) if info['state'] == 'mounted' else 'no USB drive'
+    songs = [s for p in app.load() if p.name in names for s in p.songs]
+    found = [] if reason else [(f'{os.path.splitext(os.path.basename(s.src))[0]} ({why})', why != 'not readable')
+                               for s, why in pioneer.unplayable(songs, player)]
+    return {'blocked': reason, 'convert': [t for t, readable in found if readable],
+            'left_out': [t for t, readable in found if not readable]}
+
+
 # ---------------------------------------------------------------- page ----
-lxc_state, lxc_run_export = app.state, app.run_export
+lxc_state, lxc_run_export, lxc_estimate = app.state, app.run_export, app.estimate
 
 
 def state():
@@ -297,6 +354,7 @@ def state():
     on_drive = {p['name'] for p in out['only_on_drive']}
     names, ticked = sync['names'], list(wanted)
     out['pc'] = {
+        'player': player, 'players': list(pioneer.PLAYERS), 'pioneer': os.path.isfile(pioneer.HELPER),
         'nas': NAS, 'folder': LOCAL, 'drives': drives, 'sync': {k: v for k, v in sync.items() if k != 'names'},
         'not_here': [{'name': n, 'wanted': n in ticked, 'on_drive': n in on_drive}
                      for n in sorted(set(names or []) | set(ticked), key=str.lower) if n not in here],
@@ -342,6 +400,15 @@ class Handler(app.Handler):
             want(body['names'], body['on'])
             wake.set()
             return self._send(200, {'wanted': len(wanted)})
+        if self.path in ('/api/player', '/api/check'):   # {"player": name} / {"names": [...]}
+            body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)))
+            if self.path == '/api/player':
+                set_player(body['player'])
+                return self._send(200, {'player': player})
+            try:
+                return self._send(200, check(set(body['names'])))
+            except OSError as e:
+                return self._send(500, {'error': str(e)})
         if self.path.startswith('/api/drive/'):   # /api/drive/E
             chosen = self.path[-1].upper() + ':\\'
             return self._send(200, {'device': drive_info().get('device')})
@@ -360,9 +427,11 @@ def setup():
                    FONT_DIR=os.path.join(LOCAL, 'fonts'))
     app.PATH_MAP = path_map(LOCAL)
     app.drive_info, app.eject, app.state, app.run_export = drive_info, eject, state, run_export
+    app.export, app.estimate, app.LAYOUTS = export, estimate, ex.LAYOUTS + ('pioneer',)
     app.format_drive = lambda *a: (400, {'error': 'format the drive from Windows Explorer'})
     os.makedirs(LOCAL, exist_ok=True)
     load_wanted()
+    load_player()
 
 
 def browser():

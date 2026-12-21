@@ -303,8 +303,30 @@ def save_manifest(drive, m):
     os.replace(tmp, os.path.join(drive, META_DIR, MANIFEST))
 
 
+def load_pioneer(drive):
+    """What server/pioneer.py (PC version) put on a drive, or None if it's not a Pioneer
+    drive. In a file of its own: versions before it would take these songs for theirs."""
+    import json
+    try:
+        with open(os.path.join(drive, META_DIR, 'pioneer.json'), encoding='utf-8') as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+
+
+def save_pioneer(drive, record):
+    import json
+    os.makedirs(os.path.join(drive, META_DIR), exist_ok=True)
+    path = os.path.join(drive, META_DIR, 'pioneer.json')
+    with open(path + '.tmp', 'w', encoding='utf-8') as f:
+        json.dump(record, f, ensure_ascii=False, indent=1)
+    os.replace(path + '.tmp', path)
+
+
 def drive_layout(drive):
-    """'traktor', 'mixxx' or None (empty / foreign drive)."""
+    """'traktor', 'mixxx', 'pioneer' or None (empty / foreign drive)."""
+    if load_pioneer(drive) is not None:
+        return 'pioneer'
     m = load_manifest(drive)
     if m.get('layout') in LAYOUTS:
         return m['layout']
@@ -321,8 +343,8 @@ def folder_name(playlist_name):
 def drive_state(drive):
     """{playlist name: [song rels]} as the drive has them now, whatever its layout."""
     layout = drive_layout(drive)
-    if layout == 'traktor':
-        m = load_manifest(drive)
+    if layout in ('traktor', 'pioneer'):
+        m = load_manifest(drive) if layout == 'traktor' else load_pioneer(drive)
         out = {}
         for name, paths in m['playlists'].items():
             out[name] = [m['files'][p]['rel'] if p in m['files'] and os.path.isfile(os.path.join(drive, p)) else None
@@ -356,6 +378,9 @@ def compare_rels(playlist, have):
 
 def _scan_pool(drive, m):
     """Files on the drive whose source song we know: drive path -> rel."""
+    pioneer = load_pioneer(drive)
+    if pioneer is not None:
+        return {p: f['rel'] for p, f in pioneer['files'].items() if os.path.isfile(os.path.join(drive, p))}
     pool = {}
     # A file at its recorded path is that song even if its size changed: DJ software
     # (Traktor) writes its analysis into the files' tags. Never replace those.
@@ -465,6 +490,8 @@ def plan(drive, playlists, layout, remove_others=False, prune=False):
 
 
 def bytes_to_copy(drive, playlists, layout=None):
+    if drive_layout(drive) == 'pioneer':
+        return 0   # export() refuses it
     return plan(drive, playlists, layout or drive_layout(drive) or 'mixxx')['bytes']
 
 
@@ -499,6 +526,8 @@ def export(drive, playlists, remove_others=False, prune=False, log=print, progre
     Songs no exported playlist uses go to Unsorted/ (Traktor) or stay in Music/ (Mixxx),
     or are deleted with prune. remove_others: also dissolve playlists not exported now.
     progress(done, total) is called per file. Returns a summary string."""
+    if drive_layout(drive) == 'pioneer':
+        raise OSError('this is a Pioneer stick: export to it from the PC version, or format it')
     layout = layout or drive_layout(drive) or 'mixxx'
     p = plan(drive, playlists, layout, remove_others, prune)
     free = shutil.disk_usage(drive).free

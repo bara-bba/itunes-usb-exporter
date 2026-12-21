@@ -127,6 +127,32 @@ Double-click `USB Exporter.pyw` (Python 3 and Edge or Chrome, nothing else to in
   disks). Format them from Windows Explorer.
 - `EXPORTER_NAS` / `EXPORTER_DIR` change the share and the folder (see `server/pc.py`).
 
+### Pioneer CDJ / XDJ
+
+Only in this version: **Layout > Pioneer** makes a stick that the players read like one
+from rekordbox, with BPM, beat grid, key, waveforms and covers. Pick your player next to
+it: songs yours can't play (FLAC or Apple Lossless on an XDJ-1000, for example) go on the
+stick as AIFF copies. You are told which, and the originals are not touched.
+
+- The stick must be FAT32. Windows Explorer only offers that up to 32 GB; the Proxmox
+  page's **Format** does it for bigger ones.
+- New songs are analysed the first time, then remembered in `Music\USB Exporter\analysis`.
+- A stick is either Pioneer or Mixxx/Traktor; format it to change. Sticks made by
+  rekordbox are refused, so nothing on them is overwritten.
+- The same stick works in **Mixxx** (2.3 or newer: its Rekordbox section in the library
+  reads the playlists, grid, key and cues) and in **Traktor**: `Traktor\` on the stick
+  has one `.nml` per playlist with the same BPM, key, beat grid and cues, locked so
+  Traktor doesn't analyse them again. In Traktor: Playlists > right-click > **Import
+  Playlist Directory** > the stick's `Traktor` folder, and answer **File** when asked
+  which tags to use. The files name the stick's drive letter at export time, so import
+  them on a PC where it gets the same letter. Traktor writes its own tags into a song
+  when you load it, and the next Pioneer export copies such songs again.
+- It needs `bin/rbx-cli.exe`, built from our changed copy of
+  [rbx-cli](https://github.com/lorenzobersano/rbx-cli) (GPL, based on
+  [rbxport](https://github.com/chrisle/rbxport)) with `cargo build --release`. That needs
+  Rust, the Visual Studio C++ build tools and [Strawberry Perl](https://strawberryperl.com).
+  The program is not in this repo; without it only this layout is off.
+
 Tests: `python -m unittest discover tests`
 
 ## GUI (Windows)
