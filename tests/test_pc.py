@@ -1,6 +1,8 @@
-"""The PC version against folders standing in for the NAS and the USB drive (Windows only)."""
+"""The PC version against folders standing in for the NAS and the USB drive."""
 import os
+import json
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -205,3 +207,37 @@ class PC(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Linux(unittest.TestCase):
+    """Sticks and eject on Linux, with lsblk and udisksctl answering like on a desktop."""
+    DEVICES = [
+        {'path': '/dev/sda', 'rm': False, 'mountpoint': None, 'label': None, 'fstype': None, 'pkname': None},
+        {'path': '/dev/sda1', 'rm': False, 'mountpoint': '/', 'label': None, 'fstype': 'ext4', 'pkname': 'sda'},
+        {'path': '/dev/sdb', 'rm': True, 'mountpoint': None, 'label': None, 'fstype': None, 'pkname': None},
+        {'path': '/dev/sdb1', 'rm': True, 'mountpoint': '/media/me/TESTT', 'label': 'TESTT', 'fstype': 'vfat',
+         'pkname': 'sdb'},
+        {'path': '/dev/sdc1', 'rm': '1', 'mountpoint': '/media/me/CARD', 'label': None, 'fstype': 'exfat',
+         'pkname': 'sdc'},   # older lsblk: "1"
+        {'path': '/dev/sdd1', 'rm': False, 'mountpoint': '/media/me/SSD', 'label': 'SSD', 'fstype': 'exfat',
+         'pkname': 'sdd'}]   # a USB disk: not listed, like on Windows
+
+    def setUp(self):
+        self.calls = []
+
+        def run(args, **kw):
+            self.calls.append(args)
+            out = json.dumps({'blockdevices': self.DEVICES}) if args[0] == 'lsblk' else ''
+            return subprocess.CompletedProcess(args, 0, out, '')
+        for p in (mock.patch.object(pc.os, 'name', 'posix'), mock.patch.object(pc.subprocess, 'run', run)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_removable_drives(self):
+        self.assertEqual(pc.removable_drives(), [{'root': '/media/me/TESTT', 'label': 'TESTT', 'fstype': 'FAT32'},
+                                                 {'root': '/media/me/CARD', 'label': '', 'fstype': 'exFAT'}])
+
+    def test_eject_unmounts_and_powers_off(self):
+        pc.eject_volume('/media/me/TESTT')
+        self.assertEqual([c[:4] for c in self.calls[1:]], [['udisksctl', 'unmount', '-b', '/dev/sdb1'],
+                                                            ['udisksctl', 'power-off', '-b', '/dev/sdb']])

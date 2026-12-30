@@ -1,4 +1,4 @@
-"""The exporter on a Windows PC: same page as the LXC (app.py), in its own window.
+"""The exporter on a Windows or Linux PC: same page as the LXC (app.py), in its own window.
 
 It lists the NAS playlists, downloads the ticked ones with their songs to a
 folder on this PC, and exports from there to a USB drive plugged into the PC, so
@@ -14,8 +14,11 @@ checked again: unchanged playlist files are recognised by size and date, and a
 song that is here stays as it is, even if its tags change on the NAS later.
 
 Environment variables, both optional:
-  EXPORTER_NAS   music share, holding data/ and playlists/   (\\\\192.168.42.61\\media\\music)
-  EXPORTER_DIR   where the copy on this PC goes              (%USERPROFILE%\\Music\\USB Exporter)
+  EXPORTER_NAS   music share, holding data/ and playlists/   (\\\\192.168.42.61\\media\\music;
+                 on Linux the folder the share is mounted at: /mnt/music)
+  EXPORTER_DIR   where the copy on this PC goes              (~/Music/USB Exporter)
+
+The window is pywebview's if that is installed, else Edge or Chrome as an app window.
 """
 import ctypes
 import json
@@ -33,7 +36,7 @@ import app  # noqa: E402
 import export_playlists as ex  # noqa: E402
 import pioneer  # noqa: E402
 
-NAS = os.environ.get('EXPORTER_NAS') or r'\\192.168.42.61\media\music'
+NAS = os.environ.get('EXPORTER_NAS') or (r'\\192.168.42.61\media\music' if os.name == 'nt' else '/mnt/music')
 LOCAL = os.environ.get('EXPORTER_DIR') or os.path.join(os.path.expanduser('~'), 'Music', 'USB Exporter')
 PORT = 8733
 RETRY_SECONDS = 60
@@ -90,7 +93,7 @@ def fetch(src, dst, part, on_drive):
         return
     if shutil.disk_usage(LOCAL).free < KEEP_FREE:
         raise RuntimeError(f'less than {KEEP_FREE >> 30} GB free on this PC')
-    size = os.stat(src).st_size   # unlike open(), says with a Windows error code that the song isn't there
+    size = os.stat(src).st_size   # unlike open(), says with FileNotFoundError that the song isn't there
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     copy = on_drive.get(ex._norm(ex.drive_relpath({}, src, os.path.join(NAS, 'data'))))
     if copy:
@@ -180,8 +183,8 @@ def sync_once():
                     seen[song] = True
                 except OSError as e:
                     os.listdir(nas_playlists)   # raises if it's the whole NAS that went away
-                    # 2, 3 = no such file/folder: the page lists the song as not on the NAS
-                    seen[song] = e.winerror in (2, 3)
+                    # no such file/folder: the page lists the song as not on the NAS
+                    seen[song] = isinstance(e, FileNotFoundError)
                     if not seen[song]:
                         failed = e
             sync['done'] += 1
@@ -210,12 +213,16 @@ def sync_loop():
 
 # -------------------------------------------------------------- drives ----
 DRIVE_REMOVABLE = 2
-chosen = None      # root of the drive exported to, e.g. 'E:\\'
+chosen = None      # root of the drive exported to, e.g. 'E:\\' or '/media/me/STICK'
 ejected = False
 drives = []        # [{root, label, fstype}] as of the last drive_info()
 
 
 def removable_drives():
+    return windows_drives() if os.name == 'nt' else linux_drives()
+
+
+def windows_drives():
     k32 = ctypes.windll.kernel32
     k32.SetErrorMode(1)   # no "insert a disk" popups for empty card readers
     mask, out = k32.GetLogicalDrives(), []
@@ -227,6 +234,20 @@ def removable_drives():
         if k32.GetVolumeInformationW(root, label, 261, None, None, None, fs, 261):
             out.append({'root': root, 'label': label.value, 'fstype': fs.value})
     return out
+
+
+def lsblk():
+    """Linux block devices: [{path, rm, mountpoint, label, fstype, pkname}]."""
+    out = subprocess.run(['lsblk', '-J', '-l', '-o', 'PATH,RM,MOUNTPOINT,LABEL,FSTYPE,PKNAME'],
+                         capture_output=True, encoding='utf-8', check=True).stdout
+    return json.loads(out)['blockdevices']
+
+
+def linux_drives():
+    """Mounted removable drives (USB sticks and cards; the desktop mounts them), like Windows lists them."""
+    names = {'vfat': 'FAT32', 'exfat': 'exFAT', 'ntfs': 'NTFS'}
+    return [{'root': d['mountpoint'], 'label': d['label'] or '', 'fstype': names.get(d['fstype'], d['fstype'] or '')}
+            for d in lsblk() if str(d['rm']).lower() in ('1', 'true') and d['mountpoint']]
 
 
 def drive_info():
@@ -248,7 +269,15 @@ def drive_info():
 
 
 def eject_volume(root):
-    """Lock, dismount, eject. Raises OSError if something still uses the drive."""
+    """Unmounts the drive and powers it off. Raises OSError if something still uses it."""
+    if os.name != 'nt':
+        dev = next(d for d in lsblk() if d['mountpoint'] == root)
+        for args in (['unmount', '-b', dev['path']], ['power-off', '-b', '/dev/' + (dev['pkname'] or dev['path'][5:])]):
+            run = subprocess.run(['udisksctl', *args, '--no-user-interaction'], capture_output=True, encoding='utf-8')
+            if run.returncode and args[0] == 'unmount':   # unmounted is enough to unplug it
+                raise OSError(run.returncode, run.stderr.strip() or 'udisksctl failed')
+        return
+    # Windows: lock, dismount, eject
     k32 = ctypes.WinDLL('kernel32', use_last_error=True)
     k32.CreateFileW.restype = ctypes.c_void_p
     k32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
@@ -281,7 +310,7 @@ def eject():
                 break
             except OSError as e:
                 if attempt == 5:
-                    return 409, {'error': f'Windows could not eject {chosen} - close the programs using it '
+                    return 409, {'error': f'Could not eject {chosen} - close the programs using it '
                                           f'and try again ({e.strerror})'}
                 time.sleep(0.5)
         ejected = True
@@ -409,14 +438,14 @@ class Handler(app.Handler):
                 return self._send(200, check(set(body['names'])))
             except OSError as e:
                 return self._send(500, {'error': str(e)})
-        if self.path.startswith('/api/drive/'):   # /api/drive/E
-            chosen = self.path[-1].upper() + ':\\'
+        if self.path == '/api/drive':   # {"root": "E:\\"}
+            chosen = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)))['root']
             return self._send(200, {'device': drive_info().get('device')})
         super().do_POST()
 
 
 class Server(ThreadingHTTPServer):
-    allow_reuse_address = False   # on Windows it would let a second copy take the same port
+    allow_reuse_address = os.name != 'nt'   # on Windows it would let a second copy take the same port
     daemon_threads = True
 
 
@@ -428,13 +457,16 @@ def setup():
     app.PATH_MAP = path_map(LOCAL)
     app.drive_info, app.eject, app.state, app.run_export = drive_info, eject, state, run_export
     app.export, app.estimate, app.LAYOUTS = export, estimate, ex.LAYOUTS + ('pioneer',)
-    app.format_drive = lambda *a: (400, {'error': 'format the drive from Windows Explorer'})
+    app.format_drive = lambda *a: (400, {'error': 'format the drive from Windows Explorer' if os.name == 'nt'
+                                                  else 'format the drive with Disks or another disk tool'})
     os.makedirs(LOCAL, exist_ok=True)
     load_wanted()
     load_player()
 
 
 def browser():
+    if os.name != 'nt':
+        return next(filter(None, map(shutil.which, ('chromium', 'chromium-browser', 'google-chrome', 'microsoft-edge'))), None)
     import winreg
     for exe in ('msedge.exe', 'chrome.exe'):
         for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
@@ -447,16 +479,32 @@ def browser():
     return None
 
 
+def has_webview():
+    try:
+        import webview  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
 def open_window():
     """The page in a window of its own (no tabs or address bar); returns when it is closed."""
+    if has_webview():
+        import webview
+        webview.create_window('USB Exporter', f'http://127.0.0.1:{PORT}/', width=1200, height=820)
+        return webview.start()
     subprocess.run([browser(), f'--app=http://127.0.0.1:{PORT}/', '--window-size=1200,820',
                     '--user-data-dir=' + os.path.join(LOCAL, '.window'),   # own process, so its end = window closed
                     '--no-first-run', '--no-default-browser-check', '--disable-background-mode'])
 
 
 def main():
-    if not browser():
-        ctypes.windll.user32.MessageBoxW(None, 'This app needs Microsoft Edge or Google Chrome.', 'USB Exporter', 0x10)
+    if not has_webview() and not browser():
+        need = 'This app needs pywebview (see the README), or Microsoft Edge or Google Chrome.'
+        if os.name == 'nt':
+            ctypes.windll.user32.MessageBoxW(None, need, 'USB Exporter', 0x10)
+        else:
+            print(need, file=sys.stderr)
         return
     setup()
     try:

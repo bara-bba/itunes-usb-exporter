@@ -24,7 +24,8 @@ from xml.sax.saxutils import quoteattr
 
 import export_playlists as ex
 
-HELPER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'bin', 'rbx-cli.exe')
+HELPER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'bin',
+                      'rbx-cli.exe' if os.name == 'nt' else 'rbx-cli')
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
 # From the players' manuals, collected in github.com/joeselway/Pioneer-DJ-File-Formats.
@@ -91,7 +92,7 @@ def converted(song, folder, log):
 def blocked(drive, fstype):
     """Why this stick can't get the Pioneer layout ('' = it can)."""
     if not os.path.isfile(HELPER):
-        return 'bin/rbx-cli.exe is missing - build it first (see the README)'
+        return f'bin/{os.path.basename(HELPER)} is missing - build it first (see the README)'
     if fstype.upper() not in ('FAT32', 'FAT'):
         return f'the stick is {fstype}, and this needs FAT32: format it as FAT32 first'
     layout = ex.drive_layout(drive)
@@ -231,7 +232,14 @@ def traktor_key(camelot):
 def write_traktor(drive, lists, tags):
     """Writes Traktor/<playlist>.nml for each of the stick's playlists, replacing the ones
     there. lists: {name: [stick paths]}; tags: {stick path: {'title', 'artist', 'key' (Camelot), 'bpm'}}.
-    The analysis is locked, so Traktor keeps it instead of analysing again when a song loads."""
+    The analysis is locked, so Traktor keeps it instead of analysing again when a song loads.
+    Only on Windows: the files name the stick's drive letter, which isn't known elsewhere."""
+    folder = os.path.join(drive, 'Traktor')
+    for old in os.listdir(folder) if os.path.isdir(folder) else []:
+        if old.lower().endswith('.nml'):
+            os.remove(os.path.join(folder, old))
+    if os.name != 'nt':
+        return
     analysis = analysis_on_stick(drive)
     volume, volume_serial = drive[:2].upper(), volume_id(drive)
     songs = sorted({p for paths in lists.values() for p in paths})
@@ -263,11 +271,7 @@ def write_traktor(drive, lists, tags):
                      f'LEN="{length:.6f}" REPEATS="-1" HOTCUE="{hot - 1 if hot else -1}"></CUE_V2>')
         return ''.join(x) + '</ENTRY>'
 
-    folder = os.path.join(drive, 'Traktor')
     os.makedirs(folder, exist_ok=True)
-    for old in os.listdir(folder):
-        if old.lower().endswith('.nml'):
-            os.remove(os.path.join(folder, old))
     for name, paths in lists.items():
         rows = ''.join(f'<ENTRY><PRIMARYKEY TYPE="TRACK" KEY={quoteattr(volume + "/:" + p.replace("/", "/:"))}>'
                        '</PRIMARYKEY></ENTRY>' for p in paths)

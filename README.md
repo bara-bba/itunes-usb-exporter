@@ -19,8 +19,8 @@ Two ways to run it:
 - **Proxmox LXC (main way):** a web page served from a container on the server
   that also hosts the NAS. It reads the M3U playlists straight from the NAS and
   writes to a USB drive plugged into the server, so nothing goes through a PC.
-- **Windows PC, from the NAS:** the same page in its own window, with the drive
-  plugged into the PC. Double-click `USB Exporter.pyw`.
+- **PC (Windows or Linux), from the NAS:** the same page in its own window, with the
+  drive plugged into the PC. Double-click `USB Exporter.pyw`.
 - **Windows, from iTunes:** desktop GUI / command line reading iTunes' library XML.
 
 ## Proxmox LXC
@@ -103,9 +103,20 @@ Eject and Format. Playlist paths like `Z:\data\Artist\Album\song.m4a` are mapped
 Requirements on the NAS: an NFS export of the music share that allows the
 Proxmox host's IP, readable by everyone (or mapped to a user that can read it).
 
-## Windows PC, from the NAS
+## PC (Windows or Linux), from the NAS
 
-Double-click `USB Exporter.pyw` (Python 3 and Edge or Chrome, nothing else to install).
+Double-click `USB Exporter.pyw` (on Linux: `python3 "USB Exporter.pyw"`, or the menu entry
+below). It needs Python 3 and [pywebview](https://pywebview.flowrl.com) for the window:
+
+- Windows: `python -m pip install --user pywebview` (it uses Edge's WebView2, which
+  Windows 10 and 11 have). Without pywebview the page opens in Edge or Chrome as an app
+  window instead.
+- Linux (Ubuntu, Debian, Mint): `sudo apt install python3-webview python3-gi
+  gir1.2-webkit2-4.1 udisks2`. Mount the NAS share (SMB or NFS) and set
+  `EXPORTER_NAS` to that folder, `/mnt/music` by default. Menu entry:
+  `~/.local/share/applications/usb-exporter.desktop` with
+  `Exec=python3 "/path/to/USB Exporter.pyw"`, `Name=USB Exporter`, `Type=Application`
+  and `Icon=/path/to/server/static/icon.svg`.
 
 - The table lists every NAS playlist. Ticking one downloads it and its songs to
   `Music\USB Exporter` in your user folder, behind the window, and ticks it for
@@ -123,8 +134,9 @@ Double-click `USB Exporter.pyw` (Python 3 and Edge or Chrome, nothing else to in
   (delete the song from the folder to get it again). To drop a playlist from this PC,
   delete its file in the folder's `playlists`; songs stay in `data` until you delete
   them. Downloading stops when less than 5 GB is free.
-- Only drives Windows calls removable are listed (USB sticks, not USB SSDs or hard
-  disks). Format them from Windows Explorer.
+- Only removable drives are listed (USB sticks and cards, not USB SSDs or hard disks).
+  Format them from Windows Explorer, or on Linux with Disks. On Linux the desktop
+  mounts them; **Eject** unmounts and powers off the stick with `udisksctl`.
 - `EXPORTER_NAS` / `EXPORTER_DIR` change the share and the folder (see `server/pc.py`).
 
 ### Pioneer CDJ / XDJ
@@ -145,15 +157,19 @@ stick as AIFF copies. You are told which, and the originals are not touched.
   Traktor doesn't analyse them again. In Traktor: Playlists > right-click > **Import
   Playlist Directory** > the stick's `Traktor` folder, and answer **File** when asked
   which tags to use. The files name the stick's drive letter at export time, so import
-  them on a PC where it gets the same letter. Traktor writes its own tags into a song
+  them on a PC where it gets the same letter. Sticks made on Linux have no Traktor files,
+  because Linux doesn't know the letter Windows will give the stick. Traktor writes its own tags into a song
   when you load it, and the next Pioneer export copies such songs again.
-- It needs `bin/rbx-cli.exe`, built from our changed copy of
+- It needs `bin/rbx-cli.exe` (Linux: `bin/rbx-cli`), built from our changed copy of
   [rbx-cli](https://github.com/lorenzobersano/rbx-cli) (GPL, based on
-  [rbxport](https://github.com/chrisle/rbxport)) with `cargo build --release`. That needs
-  Rust, the Visual Studio C++ build tools and [Strawberry Perl](https://strawberryperl.com).
+  [rbxport](https://github.com/chrisle/rbxport)) with `cargo build --release`. On Windows
+  that needs Rust, the Visual Studio C++ build tools and
+  [Strawberry Perl](https://strawberryperl.com); on Linux Rust, gcc, make and perl
+  (`sudo apt install build-essential perl pkg-config rustup && rustup default stable`).
   The program is not in this repo; without it only this layout is off.
 
-Tests: `python -m unittest discover tests`
+Tests: `python -m unittest discover tests` (on Linux, if `/tmp` is a small RAM disk, put
+`TMPDIR=~/tmp` in front: the download stops below 5 GB free).
 
 ## GUI (Windows)
 

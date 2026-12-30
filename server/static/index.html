@@ -321,7 +321,7 @@ function viewDrive() {
     `<span>Device</span><span class="path">${esc(d.device)}</span><span>Layout</span><span>${d.layout ? LAYOUT_NAMES[d.layout] : 'empty'}</span></div><div class="meter"><div style="width:${Math.round(100 * (d.total - d.free) / d.total)}%"></div></div>`
     : `<p class="muted">${d.state === 'ejected' ? 'You can unplug it now.' : data.pc ? 'Plug a USB drive into this PC.' : 'Plug a drive into the server\'s front USB port.'}</p>`;
   const pick = data.pc && data.pc.drives.length > 1 ? `<p><select id="pick" ${data.job.running ? 'disabled' : ''}>` + data.pc.drives.map(x =>
-    `<option value="${esc(x.root[0])}" ${x.root === d.device ? 'selected' : ''}>${esc(x.root)} ${esc(x.label)}</option>`).join('') + '</select></p>' : '';
+    `<option value="${esc(x.root)}" ${x.root === d.device ? 'selected' : ''}>${esc(x.root)} ${esc(x.label)}</option>`).join('') + '</select></p>' : '';
   return `<div class="boxes">
     <div class="box"><div class="section">USB drive</div><div class="big-line ${mounted() ? 'ok' : ''}">${esc(driveName(d))}</div>${pick}${kv}
       <div style="margin-top:14px"><button id="eject" ${mounted() && !data.job.running ? '' : 'disabled'}>Eject</button></div></div>
@@ -407,7 +407,7 @@ function bind() {
   if ($('player')) $('player').onchange = async e => { await api('/api/player', {player: e.target.value}); refresh(true); };
   if ($('eject')) $('eject').onclick = eject;
   if ($('format')) $('format').onclick = format;
-  if ($('pick')) $('pick').onchange = async e => { await api('/api/drive/' + e.target.value, {}); refresh(true); };
+  if ($('pick')) $('pick').onchange = async e => { await api('/api/drive', {root: e.target.value}); refresh(true); };
   document.querySelectorAll('tr.nas').forEach(tr => tr.onclick = () => {
     const p = data.pc.not_here.find(q => q.name === tr.dataset.name);
     wantPlaylists([p.name], !p.wanted);

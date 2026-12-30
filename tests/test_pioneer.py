@@ -1,4 +1,4 @@
-"""The Pioneer layout. The export tests run the real bin/rbx-cli.exe on generated click tracks."""
+"""The Pioneer layout. The export tests run the real bin/rbx-cli(.exe) on generated click tracks."""
 import json
 import math
 import os
@@ -48,7 +48,7 @@ class Rules(unittest.TestCase):
                          [0, 1, 11, 12, 21, 23, None])
 
 
-@unittest.skipUnless(os.path.isfile(pioneer.HELPER), 'bin/rbx-cli.exe is not built')
+@unittest.skipUnless(os.path.isfile(pioneer.HELPER), 'bin/rbx-cli is not built')
 class Export(PC):
     def setUp(self):
         super().setUp()
@@ -82,12 +82,15 @@ class Export(PC):
         self.assertEqual(order, ['b.wav', 'a.wav'])
         bpm = json.loads(self.helper('analyse', f'{pc.LOCAL}/data/Artist/Album/b.wav'))['bpm']
         self.assertAlmostEqual(bpm, 128, delta=0.5)
-        # the same playlist for Traktor, with the stick's tempo and beat grid
-        entries = ET.parse(f'{self.usb}/Traktor/One.nml').getroot().find('COLLECTION').findall('ENTRY')
-        b = next(e for e in entries if e.find('LOCATION').get('FILE') == 'b.wav')
-        self.assertEqual(b.get('LOCK'), '1')
-        self.assertAlmostEqual(float(b.find('TEMPO').get('BPM')), 128, delta=0.5)
-        self.assertEqual(b.find('CUE_V2').get('TYPE'), '4')
+        # the same playlist for Traktor, with the stick's tempo and beat grid (made on Windows only)
+        if os.name == 'nt':
+            entries = ET.parse(f'{self.usb}/Traktor/One.nml').getroot().find('COLLECTION').findall('ENTRY')
+            b = next(e for e in entries if e.find('LOCATION').get('FILE') == 'b.wav')
+            self.assertEqual(b.get('LOCK'), '1')
+            self.assertAlmostEqual(float(b.find('TEMPO').get('BPM')), 128, delta=0.5)
+            self.assertEqual(b.find('CUE_V2').get('TYPE'), '4')
+        else:
+            self.assertFalse(os.path.exists(f'{self.usb}/Traktor'))
 
         # another playlist is added to the stick; "Remove playlists" makes it the only one
         self.assertEqual(self.export(['Two']), '')
@@ -96,7 +99,8 @@ class Export(PC):
         self.assertEqual(self.states(), {'One': 'not on drive', 'Two': 'in sync'})
         self.assertEqual(json.loads(self.helper('validate', self.usb, '--json'))['errors'], [])
         self.assertEqual([f for _, _, fs in os.walk(f'{self.usb}/Contents') for f in fs], ['c.wav'])
-        self.assertEqual(os.listdir(f'{self.usb}/Traktor'), ['Two.nml'])
+        if os.name == 'nt':
+            self.assertEqual(os.listdir(f'{self.usb}/Traktor'), ['Two.nml'])
 
     def test_songs_the_player_cannot_play_are_converted(self):
         for player, rate in (('CDJ-3000', 96000), ('XDJ-1000', 48000)):
